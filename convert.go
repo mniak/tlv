@@ -1,7 +1,6 @@
 package tlv
 
 import (
-	"encoding"
 	"reflect"
 )
 
@@ -11,25 +10,11 @@ func (_ConvertStruct) Convert(ctx _ConvertContext, next _NextConverter) (reflect
 	if ctx.rt.Kind() != reflect.Struct {
 		return next(ctx)
 	}
-	obj := reflect.New(ctx.rt).Elem()
-	switch bu := obj.Interface().(type) {
-	case encoding.BinaryUnmarshaler:
-		if err := bu.UnmarshalBinary(ctx.values[0].Value); err != nil {
-			return reflect.Value{}, err
-		}
-		return reflect.ValueOf(bu), nil
-	case *encoding.BinaryUnmarshaler:
-		if err := (*bu).UnmarshalBinary(ctx.values[0].Value); err != nil {
-			return reflect.Value{}, err
-		}
-		return reflect.ValueOf(bu), nil
-	default:
-	}
-
-	subtlv, err := ParseBER(ctx.values[0].Value)
+	subtlv, err := ParseBER(ctx.value())
 	if err != nil {
 		return reflect.Value{}, err
 	}
+	obj := reflect.New(ctx.rt).Elem()
 	if err := copyToStruct(subtlv, ctx.rt, obj); err != nil {
 		return reflect.Value{}, err
 	}
@@ -42,7 +27,7 @@ func (_ConvertMap) Convert(ctx _ConvertContext, next _NextConverter) (reflect.Va
 	if ctx.rt.Kind() != reflect.Map {
 		return next(ctx)
 	}
-	subtlv, err := ParseBER(ctx.values[0].Value)
+	subtlv, err := ParseBER(ctx.value())
 	if err != nil {
 		return reflect.Value{}, err
 	}

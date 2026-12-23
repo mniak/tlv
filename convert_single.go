@@ -1,34 +1,41 @@
 package tlv
 
 import (
-	"encoding/hex"
-	"errors"
+	"encoding"
+	"fmt"
 	"reflect"
-	"strings"
-
-	"golang.org/x/exp/slices"
+	"slices"
 )
+
+var binaryUnmarshalerType = reflect.TypeOf((*encoding.BinaryUnmarshaler)(nil)).Elem()
 
 func _ConvertUnmarshaler(ctx _ConvertContext, next _NextConverter) (reflect.Value, error) {
 	if !reflect.PointerTo(ctx.rt).Implements(unmarshalerType) {
 		return next(ctx)
 	}
 	rv := reflect.New(ctx.rt)
-	rvi := rv.Interface()
-	bu := rvi.(Unmarshaler)
-
-	if err := bu.Unmarshal(ctx.values[0].Value); err != nil {
+	if err := rv.Interface().(Unmarshaler).Unmarshal(ctx.value()); err != nil {
 		return reflect.Value{}, err
 	}
+	return rv.Elem(), nil
+}
 
-	return reflect.ValueOf(bu).Elem(), nil
+func _ConvertBinaryUnmarshaler(ctx _ConvertContext, next _NextConverter) (reflect.Value, error) {
+	if !reflect.PointerTo(ctx.rt).Implements(binaryUnmarshalerType) {
+		return next(ctx)
+	}
+	rv := reflect.New(ctx.rt)
+	if err := rv.Interface().(encoding.BinaryUnmarshaler).UnmarshalBinary(ctx.value()); err != nil {
+		return reflect.Value{}, err
+	}
+	return rv.Elem(), nil
 }
 
 func _ConvertTLV(ctx _ConvertContext, next _NextConverter) (reflect.Value, error) {
 	if ctx.rt != reflect.TypeOf(TLV{}) {
 		return next(ctx)
 	}
-	subtlv, err := ParseBER(ctx.values[0].Value)
+	subtlv, err := ParseBER(ctx.value())
 	if err != nil {
 		return reflect.Value{}, err
 	}
@@ -39,8 +46,7 @@ func _ConvertTL(ctx _ConvertContext, next _NextConverter) (reflect.Value, error)
 	if ctx.rt != reflect.TypeOf(TL{}) {
 		return next(ctx)
 	}
-
-	subtl, err := ParseBERTL(ctx.values[0].Value)
+	subtl, err := ParseBERTL(ctx.value())
 	if err != nil {
 		return reflect.Value{}, err
 	}
@@ -51,31 +57,56 @@ func _ConvertByte(ctx _ConvertContext, next _NextConverter) (reflect.Value, erro
 	if ctx.rt.Kind() != reflect.Uint8 {
 		return next(ctx)
 	}
-	return reflect.ValueOf(ctx.values[0].Value[0]), nil
+	value := ctx.value()
+	if len(value) == 0 {
+		return reflect.Value{}, fmt.Errorf("%w: expected at least 1 byte", ErrValueTooShort)
+	}
+	result := reflect.New(ctx.rt).Elem()
+	result.SetUint(uint64(value[0]))
+	return result, nil
 }
 
 func _ConvertString(ctx _ConvertContext, next _NextConverter) (reflect.Value, error) {
 	if ctx.rt.Kind() != reflect.String {
 		return next(ctx)
 	}
+	result := reflect.New(ctx.rt).Elem()
 	if slices.Contains(ctx.tagopts, "hex") {
-		return reflect.ValueOf(strings.ToUpper(hex.EncodeToString(ctx.values[0].Value))), nil
+		result.SetString(ctx.value().Hex())
+	} else {
+		result.SetString(string(ctx.value()))
 	}
-	return reflect.ValueOf(string(ctx.values[0].Value)), nil
+	return result, nil
 }
 
 func _ConvertInt(ctx _ConvertContext, next _NextConverter) (reflect.Value, error) {
-	if ctx.rt.Kind() != reflect.Int {
+	switch ctx.rt.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+	default:
 		return next(ctx)
 	}
-	return reflect.ValueOf(int(getIntFromBytes(ctx.values[0].Value))), nil
+	number, err := uintFromBytes(ctx.value(), int(ctx.rt.Size()))
+	if err != nil {
+		return reflect.Value{}, err
+	}
+	result := reflect.New(ctx.rt).Elem()
+	result.SetInt(int64(number))
+	return result, nil
 }
 
-func _ConvertUInt64(ctx _ConvertContext, next _NextConverter) (reflect.Value, error) {
-	if ctx.rt.Kind() != reflect.Uint64 {
+func _ConvertUint(ctx _ConvertContext, next _NextConverter) (reflect.Value, error) {
+	switch ctx.rt.Kind() {
+	case reflect.Uint, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+	default:
 		return next(ctx)
 	}
-	return reflect.ValueOf(uint64(getIntFromBytes(ctx.values[0].Value))), nil
+	number, err := uintFromBytes(ctx.value(), int(ctx.rt.Size()))
+	if err != nil {
+		return reflect.Value{}, err
+	}
+	result := reflect.New(ctx.rt).Elem()
+	result.SetUint(number)
+	return result, nil
 }
 
 func _ConvertInterface(ctx _ConvertContext, next _NextConverter) (reflect.Value, error) {
@@ -83,7 +114,7 @@ func _ConvertInterface(ctx _ConvertContext, next _NextConverter) (reflect.Value,
 		return next(ctx)
 	}
 	if ctx.rt.NumMethod() > 0 {
-		return reflect.Value{}, errors.New("tlv unmarshal: interface can't have methods")
+		return reflect.Value{}, fmt.Errorf("%w: interface %s can't have methods", ErrUnsupportedType, ctx.rt)
 	}
-	return reflect.ValueOf([]byte(ctx.values[0].Value)), nil
+	return reflect.ValueOf([]byte(ctx.value())), nil
 }

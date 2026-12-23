@@ -162,7 +162,8 @@ func TestCopyTo_MapIntOtherInterface(t *testing.T) {
 	var themap map[int]MyInterface
 	err := bertlv.CopyTo(&themap)
 	require.Error(t, err)
-	assert.EqualError(t, err, "tlv unmarshal: interface can't have methods")
+	assert.ErrorIs(t, err, ErrUnsupportedType)
+	assert.ErrorContains(t, err, "can't have methods")
 }
 
 func TestCopyTo_MapStringBytes(t *testing.T) {
