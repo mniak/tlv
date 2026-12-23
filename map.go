@@ -1,10 +1,12 @@
 package tlv
 
 import (
-	"errors"
+	"bytes"
 	"fmt"
+	"slices"
 )
 
+// Map holds values by tag.
 type Map = map[Tag][]byte
 
 type rawMapEncoder[K comparable] struct {
@@ -12,6 +14,8 @@ type rawMapEncoder[K comparable] struct {
 	valueEncoder EncoderDecoder[[]byte]
 }
 
+// RawMap returns an EncoderDecoder for a sequence of key/value pairs, using the given encoders for each part.
+// Encode writes the pairs sorted by their encoded keys, so the output is deterministic.
 func RawMap[K comparable](
 	keyEncoder EncoderDecoder[K],
 	valueEncoder EncoderDecoder[[]byte],
@@ -23,7 +27,10 @@ func RawMap[K comparable](
 }
 
 func (e rawMapEncoder[K]) Decode(state *map[K][]byte, data []byte) (int, error) {
-	if state == nil || *state == nil {
+	if state == nil {
+		return 0, fmt.Errorf("%w: nil map pointer", ErrInvalidArgument)
+	}
+	if *state == nil {
 		*state = make(map[K][]byte)
 	}
 	nonPointerState := *state
@@ -50,10 +57,34 @@ func (e rawMapEncoder[K]) Decode(state *map[K][]byte, data []byte) (int, error) 
 		}
 		nonPointerState[key] = value
 	}
-	*state = nonPointerState
 	return totalRead, nil
 }
 
 func (e rawMapEncoder[K]) Encode(state map[K][]byte) ([]byte, error) {
-	return nil, errors.New("TODO: not implemented (simple map)")
+	type pair struct {
+		key   []byte
+		value []byte
+	}
+	pairs := make([]pair, 0, len(state))
+	for key, value := range state {
+		keyBytes, err := e.keyEncoder.Encode(key)
+		if err != nil {
+			return nil, withMessagef(err, "key %v", key)
+		}
+		valueBytes, err := e.valueEncoder.Encode(value)
+		if err != nil {
+			return nil, withMessagef(err, "value of key %v", key)
+		}
+		pairs = append(pairs, pair{key: keyBytes, value: valueBytes})
+	}
+	slices.SortFunc(pairs, func(a, b pair) int {
+		return bytes.Compare(a.key, b.key)
+	})
+
+	var buf bytes.Buffer
+	for _, p := range pairs {
+		buf.Write(p.key)
+		buf.Write(p.value)
+	}
+	return buf.Bytes(), nil
 }

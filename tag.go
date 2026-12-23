@@ -1,58 +1,69 @@
 package tlv
 
 import (
-	"encoding/binary"
-	"errors"
 	"fmt"
 )
 
+// Tag is a BER-TLV tag, holding its encoded bytes as a big-endian number (e.g. 0x9F02).
 type Tag uint32
 
-func (tag Tag) String() string {
-	if tag > 0xFF {
-		return fmt.Sprintf("%04X", uint16(tag))
+const maxTagBytes = 4
+
+func (tag Tag) size() int {
+	switch {
+	case tag > 0xFFFFFF:
+		return 4
+	case tag > 0xFFFF:
+		return 3
+	case tag > 0xFF:
+		return 2
+	default:
+		return 1
 	}
-	return fmt.Sprintf("%02X", uint8(tag))
 }
 
+// String returns the tag as uppercase hex, using two characters per tag byte.
+func (tag Tag) String() string {
+	return fmt.Sprintf("%0*X", tag.size()*2, uint32(tag))
+}
+
+// Name returns the EMV name of the tag, or an empty string when it is unknown.
+func (tag Tag) Name() string {
+	return tag.NameOrDefault("")
+}
+
+// Encode returns the bytes of the tag, failing if they are not a valid BER tag.
 func (tag Tag) Encode() ([]byte, error) {
-	var result [3]byte
-	var count int
-	for tag > 0 {
-		if count > 2 {
-			return nil, errors.New("tag is too big to be encoded")
-		}
-		result[2-count] = byte(tag % 256)
-		tag /= 256
-		count++
+	n := tag.size()
+	result := make([]byte, n)
+	for i, rest := n-1, tag; i >= 0; i, rest = i-1, rest>>8 {
+		result[i] = byte(rest)
 	}
-	return result[3-count:], nil
+
+	parsed, remaining, err := parseBERTag(result)
+	if err != nil || len(remaining) != 0 || parsed != tag {
+		return nil, fmt.Errorf("%w: % X is not a valid BER tag", ErrInvalidTag, result)
+	}
+	return result, nil
 }
 
 type tlvTagEncoder struct{}
 
+// TagEncoder returns an EncoderDecoder for BER tags.
 func TagEncoder() EncoderDecoder[Tag] {
 	return tlvTagEncoder{}
 }
 
 func (d tlvTagEncoder) Decode(tag *Tag, data []byte) (int, error) {
-	// If right-most 5 bits are 1 then consider that the tag has more than one byte
-	if data[0]&0b0001_1111 != 0b0001_1111 {
-		*tag = Tag(data[0])
-		return 1, nil
+	if tag == nil {
+		return 0, fmt.Errorf("%w: nil tag pointer", ErrInvalidArgument)
 	}
-
-	if len(data) < 2 {
-		return 0, newTLVDecodeError(ErrTagShouldHave2Bytes, "expecting at least 2 bytes")
+	parsed, remaining, err := parseBERTag(data)
+	if err != nil {
+		return 0, err
 	}
-
-	// If left-most 3 bytes are 0 then consider it is the last byte
-	for data[1]&0b1110_0000 != 0b1110_0000 {
-		*tag = Tag(binary.BigEndian.Uint16(data))
-		return 2, nil
-	}
-
-	return 0, newTLVDecodeError(ErrTagTooLong, "second byte of tag is not final, but VisaNet supports at most 2 bytes")
+	*tag = parsed
+	return len(data) - len(remaining), nil
 }
 
 func (d tlvTagEncoder) Encode(tag Tag) ([]byte, error) {
